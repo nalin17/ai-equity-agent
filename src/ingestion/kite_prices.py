@@ -27,6 +27,20 @@ Rules, from Kite's documentation (read 22-Nov-2026) and its terms:
     token are never stored or logged; only the candles, the run's counts and sha256 digests are.
   - Kite's terms 4(b) restrict databases of API content unless Zerodha permits it. The owner chose on 22-Nov-2026
     to store while Zerodha's written answer is awaited; purge() removes every Kite row at once if it is refused.
+
+Stage 6a-2 (ADR-014 amendment of 22-Nov-2026), from what the owner's first full run showed:
+  - kt-listing-1: a company's Kite history begins at its NSE listing date in the registry (NSE's EQUITY_L 'DATE OF
+    LISTING'). Kite is asked from that date only, and days stored before it are never given. Found: 95,984 candles in
+    201 companies dated before their listing - DELHIVERY and MEDANTA (listed 2022) had days in 2016, ARIHANT has
+    2015-2022 then nothing until its listing in 2026, MAZDOCK's answer began with a broken candle in 2017. A company
+    whose history before a later listing date really is its own (a new ISIN, a move from NSE's SME platform) loses
+    those days until that is proven - fail closed.
+  - kt-basis-1: a series is read from ONE whole history - the newest 'backfill' or 'readjusted' fetch known at the
+    decision and the daily fetches after it. Days that only an older history has are never mixed in, so a series is
+    never stitched from two adjustments.
+  - A daily fetch stores only the days not already in the newest whole history. Its overlapping days must equal what
+    is stored (else the whole history is fetched again); how many were checked is kept (overlap_days).
+  - The answers of one company are stored in one transaction: a whole history is never half-stored.
 """
 import csv
 import gzip
@@ -53,7 +67,10 @@ MAX_DAYS = 2000                 # days per request for day candles (Kite's limit
 OVERLAP_DAYS = 10               # a daily fetch starts this many calendar days before the last stored day
 PRICE_TOLERANCE = 0.005         # half a paisa: a larger difference on an overlapping day is a re-adjustment
 BACKFILL_FROM = "2015-01-01"    # first fetch of a company starts here unless --from says otherwise
-MIGRATIONS = ("0022_kite_prices", "0023_kite_problems")   # every Kite table - purge() drops and remakes them all
+MIGRATIONS = ("0022_kite_prices", "0023_kite_problems", "0024_kite_overlap_days")   # purge() drops, remakes all
+LISTING_RULE = "kt-listing-1"   # Kite history only from the company's NSE listing date
+BASIS_RULE = "kt-basis-1"       # a series is read from one whole history (one adjustment), never stitched
+BASIS_REASONS = ("backfill", "readjusted")   # the fetches that begin a whole history
 
 
 class KiteResponseError(AdapterError):
@@ -170,15 +187,35 @@ def read_candles(body, from_date, to_date):
     return [c for c in out if c[0] not in doubled], aside
 
 
+def _listed(conn, isin):
+    day = conn.execute("SELECT MIN(a.valid_from) FROM entity_aliases a WHERE a.isin = ? AND a.alias_type = 'nse_symbol'",
+                       [isin]).fetchone()[0]
+    return strict_iso_date(day).isoformat() if day else None
+
+
+def listing_date(conn, isin):
+    """The company's NSE listing date (kt-listing-1): the earliest start of its NSE symbol in the registry, which is
+    NSE's EQUITY_L 'DATE OF LISTING'. KiteResponseError when the registry has none - nothing is asked then."""
+    day = _listed(conn, isin)
+    if day is None:
+        raise KiteResponseError(f"{isin} has no NSE listing date in the registry - nothing asked ({LISTING_RULE})")
+    return day
+
+
+def first_day(conn, isin, backfill_from=BACKFILL_FROM):
+    """The first day of a whole history: backfill_from or the company's NSE listing date, whichever is later."""
+    return max(strict_iso_date(backfill_from).isoformat(), listing_date(conn, isin))
+
+
 def plan_requests(conn, isin, last_day, backfill_from=BACKFILL_FROM):
-    """[(from, to, reason)] for one company up to last_day: the whole history in chunks of MAX_DAYS if nothing is
-    stored ('backfill'), otherwise from OVERLAP_DAYS before the last stored day ('daily')."""
+    """[(from, to, reason)] for one company up to last_day, in chunks of under MAX_DAYS: the whole history from
+    first_day if nothing is stored ('backfill'), otherwise from OVERLAP_DAYS before the last stored day ('daily')."""
+    first = first_day(conn, isin, backfill_from)
     stored = conn.execute("SELECT MAX(c.trade_date) FROM kt_candles c WHERE c.isin = ?", [isin]).fetchone()[0]
-    end = strict_iso_date(last_day)
     if stored:
-        start = max(strict_iso_date(stored) - timedelta(days=OVERLAP_DAYS), strict_iso_date(backfill_from))
-        return [(start.isoformat(), end.isoformat(), "daily")] if start <= end else []
-    return chunks(backfill_from, last_day, "backfill")
+        start = max(strict_iso_date(stored) - timedelta(days=OVERLAP_DAYS), strict_iso_date(first))
+        return chunks(start.isoformat(), last_day, "daily")
+    return chunks(first, last_day, "backfill")
 
 
 def chunks(first, last, reason):
@@ -190,25 +227,47 @@ def chunks(first, last, reason):
     return out
 
 
+def _fetches(conn, isin):
+    """[(fetch_id, run_id, reason, retrieved_at)] of one company, oldest first."""
+    return conn.execute("SELECT f.fetch_id, f.run_id, f.reason, f.retrieved_at FROM kt_fetches f WHERE f.isin = ?"
+                        " ORDER BY f.retrieved_at, f.fetch_id", [isin]).fetchall()
+
+
+def basis(fetches):
+    """The fetch ids of the newest whole history among fetches (oldest first) - kt-basis-1: the 'backfill' or
+    'readjusted' fetches of the run of the last such fetch, and every fetch after them. Days that only older fetches
+    have belong to an earlier adjustment and are never mixed in. Empty when no whole history is among them."""
+    starts = [i for i, f in enumerate(fetches) if f[2] in BASIS_REASONS]
+    if not starts:
+        return set()
+    run = fetches[starts[-1]][1]
+    first = min(i for i in starts if fetches[i][1] == run)
+    return {f[0] for f in fetches[first:]}
+
+
 def newest_values(conn, isin, days):
-    """{trade_date: (open, high, low, close, volume)} of the newest stored vintage of each of days."""
+    """{trade_date: (open, high, low, close, volume)} of days in the newest whole history stored (kt-basis-1), each
+    from its newest vintage."""
+    if not days:
+        return {}
+    use = basis(_fetches(conn, isin))
     marks = ", ".join("?" * len(days))
     rows = conn.execute(
-        f"SELECT c.trade_date, c.open, c.high, c.low, c.close, c.volume FROM kt_candles c"
+        f"SELECT c.trade_date, c.open, c.high, c.low, c.close, c.volume, c.fetch_id FROM kt_candles c"
         f" JOIN kt_fetches f ON f.fetch_id = c.fetch_id WHERE c.isin = ? AND c.trade_date IN ({marks})"
-        f" ORDER BY f.retrieved_at, c.fetch_id", [isin, *days]).fetchall() if days else []
-    return {r[0]: r[1:] for r in rows}   # later vintages overwrite earlier ones in the dict
+        f" ORDER BY f.retrieved_at, c.fetch_id", [isin, *days]).fetchall()
+    return {r[0]: r[1:6] for r in rows if r[6] in use}   # later vintages overwrite earlier ones in the dict
+
+
+def _differs(old, new):
+    """True when two (open, high, low, close, volume) differ beyond half a paisa, or by any volume."""
+    return any(abs(a - b) > PRICE_TOLERANCE for a, b in zip(new[:4], old[:4])) or new[4] != old[4]
 
 
 def readjusted(conn, isin, candles):
     """True when an overlapping day differs from the newest stored vintage - the vendor re-adjusted the series."""
     stored = newest_values(conn, isin, [c[0] for c in candles])
-    for day, *values in candles:
-        if day in stored:
-            old = stored[day]
-            if any(abs(a - b) > PRICE_TOLERANCE for a, b in zip(values[:4], old[:4])) or values[4] != old[4]:
-                return True
-    return False
+    return any(day in stored and _differs(stored[day], values) for day, *values in candles)
 
 
 # ---- storing ----------------------------------------------------------------------------------------------
@@ -227,23 +286,47 @@ def start_run(conn, instruments_listed, mapped, unmapped, instruments_body):
     return run_in_transaction(conn, work)
 
 
-def load_fetch(conn, run_id, isin, symbol, token, from_date, to_date, body, retrieved_at, reason):
-    """Store one checked answer as a vintage, with the candles it set aside. Returns (fetch_id, candles, aside)."""
-    candles, aside = read_candles(body, from_date, to_date)
-    retrieved = parse_timestamp(retrieved_at).astimezone(timezone.utc).isoformat()   # UTC: sorts as text
+def load_fetches(conn, run_id, isin, symbol, token, answers):
+    """Store the checked answers of one company - [(from, to, body, retrieved_at, reason)] - each as a vintage with
+    the candles it set aside, all in ONE transaction: a whole history is never half-stored. A 'daily' answer stores
+    only the days not already in the newest whole history; its overlapping days must equal what is stored (else
+    KiteResponseError - the history must be fetched again whole) and their number is kept as overlap_days.
+    Returns [(fetch_id, candles stored, set aside, overlap_days)]."""
+    prepared = []
+    for from_date, to_date, body, retrieved_at, reason in answers:
+        candles, aside = read_candles(body, from_date, to_date)
+        overlap = 0
+        if reason == "daily":
+            stored = newest_values(conn, isin, [c[0] for c in candles])
+            if any(c[0] in stored and _differs(stored[c[0]], c[1:]) for c in candles):
+                raise KiteResponseError(f"{symbol}: a stored day changed in a daily answer - the history must be"
+                                        " fetched again whole")
+            overlap = sum(c[0] in stored for c in candles)
+            candles = [c for c in candles if c[0] not in stored]
+        retrieved = parse_timestamp(retrieved_at).astimezone(timezone.utc).isoformat()   # UTC: sorts as text
+        prepared.append((from_date, to_date, body, retrieved, reason, candles, aside, overlap))
 
     def work(c):
-        fetch_id = c.execute(
-            "INSERT INTO kt_fetches (run_id, isin, tradingsymbol, instrument_token, from_date, to_date, retrieved_at,"
-            " candles, reason, sha256, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            [run_id, isin, symbol, token, from_date, to_date, retrieved, len(candles), reason,
-             hashlib.sha256(body).hexdigest(), now_utc()]).lastrowid
-        c.executemany("INSERT INTO kt_candles VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                      [(fetch_id, isin, *candle) for candle in candles])
-        c.executemany("INSERT INTO kt_problems VALUES (?, ?, ?, ?)", [(fetch_id, *problem) for problem in aside])
-        return fetch_id, len(candles), len(aside)
+        out = []
+        for from_date, to_date, body, retrieved, reason, candles, aside, overlap in prepared:
+            fetch_id = c.execute(
+                "INSERT INTO kt_fetches (run_id, isin, tradingsymbol, instrument_token, from_date, to_date,"
+                " retrieved_at, candles, reason, sha256, recorded_at, overlap_days)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [run_id, isin, symbol, token, from_date, to_date, retrieved, len(candles), reason,
+                 hashlib.sha256(body).hexdigest(), now_utc(), overlap]).lastrowid
+            c.executemany("INSERT INTO kt_candles VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                          [(fetch_id, isin, *candle) for candle in candles])
+            c.executemany("INSERT INTO kt_problems VALUES (?, ?, ?, ?)", [(fetch_id, *problem) for problem in aside])
+            out.append((fetch_id, len(candles), len(aside), overlap))
+        return out
 
     return run_in_transaction(conn, work)
+
+
+def load_fetch(conn, run_id, isin, symbol, token, from_date, to_date, body, retrieved_at, reason):
+    """Store one checked answer as a vintage (load_fetches). Returns (fetch_id, candles stored, set aside)."""
+    return load_fetches(conn, run_id, isin, symbol, token, [(from_date, to_date, body, retrieved_at, reason)])[0][:3]
 
 
 def purge(conn):
@@ -266,19 +349,24 @@ def purge(conn):
 # ---- reading ----------------------------------------------------------------------------------------------
 
 def series(conn, isin, decision_time, claim=PitClaim.CURRENT_DECISION, start=None, end=None):
-    """({trade_date: candle dict}, withheld): for each day, the newest vintage known at decision_time. Under
+    """({trade_date: candle dict}, withheld): the days from the company's NSE listing date (kt-listing-1) in the
+    newest whole history known at decision_time (kt-basis-1), each from its newest vintage known then. Under
     historical replay nothing is given - the vendor's adjusted values were not public as such - and the count of
-    days withheld is returned."""
+    days withheld is returned. A company without a listing date in the registry gets nothing."""
+    listed, fetches = _listed(conn, isin), _fetches(conn, isin)
+    if listed is None or not fetches:
+        return {}, 0
+    state = {f[0]: disposition(claim, decision_time, f[3], None) for f in fetches}
+    use = basis([f for f in fetches if state[f[0]] == Availability.ELIGIBLE])
     rows = conn.execute(
         "SELECT c.trade_date, c.open, c.high, c.low, c.close, c.volume, f.fetch_id, f.retrieved_at FROM kt_candles c"
         " JOIN kt_fetches f ON f.fetch_id = c.fetch_id WHERE c.isin = ? AND c.trade_date >= ? AND c.trade_date <= ?"
-        " ORDER BY f.retrieved_at, f.fetch_id", [isin, start or "0000-00-00", end or "9999-99-99"]).fetchall()
+        " ORDER BY f.retrieved_at, f.fetch_id", [isin, max(start or listed, listed), end or "9999-99-99"]).fetchall()
     found, withheld = {}, set()
     for day, o, h, low, c, volume, fetch_id, retrieved in rows:
-        state = disposition(claim, decision_time, retrieved, None)
-        if state == Availability.ELIGIBLE:
+        if fetch_id in use:
             found[day] = {"open": o, "high": h, "low": low, "close": c, "volume": volume, "fetch_id": fetch_id,
                           "retrieved_at": retrieved}
-        elif state == Availability.AVAILABILITY_REVIEW:
+        elif state[fetch_id] == Availability.AVAILABILITY_REVIEW:
             withheld.add(day)
     return found, len(withheld - set(found))

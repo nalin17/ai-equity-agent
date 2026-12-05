@@ -50,3 +50,24 @@
   companies, so its history flatters any back-test - NSE research data or NSE's licence is still needed for that.
   Adjusted, not as traded: level-based features must use returns; raw prices stay NSE's bhavcopies.
 - not decided here: intraday candles, indices (NIFTY, India VIX) and F&O open interest; TrueData (answers awaited).
+
+## Amendment of 22-Nov-2026 - Stage 6a-2 (insertion only; the decision above is unchanged)
+
+- problem: the owner's first full run showed (a) 95,984 candles in 201 companies dated BEFORE the company's NSE
+  listing date - some cannot be that company at all (DELHIVERY and MEDANTA, listed in 2022, had days in 2016;
+  ARIHANT has 2015-2022 and then nothing until its listing in April 2026), and MAZDOCK (listed 12-Oct-2020) was
+  refused whole for a broken candle dated 4-Dec-2017; (b) a series picked each day's newest vintage over ALL
+  fetches, so a day missing from a re-adjusted whole history would have been taken from the old adjustment;
+  (c) each daily run stored the 10 overlapping days again (about 20,600 rows a day).
+- decision:
+  - kt-listing-1: Kite is asked from the company's NSE listing date at the earliest (the earliest start of its NSE
+    symbol in the registry = NSE's EQUITY_L 'DATE OF LISTING'); days stored before it are never given. Fail closed:
+    where that history really is the company's own (a new ISIN after a split, a move from NSE's SME platform -
+    e.g. NESTLEIND, whose EQUITY_L date is 1-Aug-2023), it stays withheld until proven by a later rule.
+  - kt-basis-1: a series is read from one whole history - the 'backfill' or 'readjusted' fetches of the newest
+    such run known at the decision, and the daily fetches after them.
+  - A daily answer stores only its new days; its overlapping days must equal the stored ones (else the whole
+    history is fetched again, as before), and their number is kept (kt_fetches.overlap_days, schema 24).
+  - A company's answers are stored in one transaction.
+- not decided here: the candles of 2016-2018 stamped 09:15 etc. (still set aside; to be compared with NSE's own
+  bhavcopies of a few dates, downloaded by hand, and Kite's answers for the same days shown by a print-only probe).

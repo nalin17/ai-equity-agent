@@ -64,8 +64,8 @@ from ingestion.gdelt_gkg import read_lastupdate, slot_of
 from ingestion.gdelt_news import MAX_ARTICLES, RATE_LIMIT_NOTICE, load_response, news_names, read_response
 from ingestion.india_macro import API_PATHS as MOSPI_DATASET_PATHS, MAX_PAGES, MospiResponseError, load_mospi_pages
 from ingestion.india_macro import page_params, read_page
-from ingestion.kite_prices import KiteResponseError, load_fetch, map_instruments, plan_requests, read_candles
-from ingestion.kite_prices import chunks, read_instruments, readjusted, start_run
+from ingestion.kite_prices import KiteResponseError, load_fetches, map_instruments, plan_requests, read_candles
+from ingestion.kite_prices import chunks, first_day, read_instruments, readjusted, start_run
 from ingestion.macro_context import load_fred_answers, read_observations, read_series_meta, request_for, series_info
 from ingestion.macro_events import calendar_request, load_feed as load_event_feed, load_release_dates
 from ingestion.macro_events import read_feed as read_event_feed, read_release_dates
@@ -787,9 +787,10 @@ def kite_last_day(now):
 
 def fetch_kite(conn, client, backfill_from, symbols=None, max_companies=None, on_progress=None, on_refused=None):
     """Read Kite's NSE instrument list, match it to the registry, then fetch the day candles each matched company
-    needs, storing each checked answer as a vintage (ADR-014). A refused answer stores nothing for that company and
-    the run goes on - on_refused hears of it at once; a refusal by Kite stops the run (what was stored stays).
-    Returns a report."""
+    needs, storing each checked answer as a vintage (ADR-014). History is asked from the company's NSE listing date
+    at the earliest (kt-listing-1). A company's answers are stored together in one transaction, a daily answer only
+    with its new days. A refused answer stores nothing for that company and the run goes on - on_refused hears of it
+    at once; a refusal by Kite stops the run (what was stored stays). Returns a report."""
     body, _ = client.fetch(KITE_INSTRUMENTS)
     instruments = read_instruments(body)
     last_day = kite_last_day(client.now())
@@ -798,11 +799,11 @@ def fetch_kite(conn, client, backfill_from, symbols=None, max_companies=None, on
     chosen = [m for m in mapped if m[1] in set(symbols)] if symbols else mapped
     todo = chosen if max_companies is None else chosen[:max_companies]
     report = {"run_id": run_id, "listed": len(instruments), "mapped": len(mapped), "unmapped": len(unmapped),
-              "chosen": len(chosen), "companies": 0, "requests": 0, "candles": 0, "set_aside": 0, "readjusted": [],
-              "refused": [], "last_day": last_day, "left": len(chosen) - len(todo)}
+              "chosen": len(chosen), "companies": 0, "requests": 0, "candles": 0, "set_aside": 0, "overlap": 0,
+              "readjusted": [], "refused": [], "last_day": last_day, "left": len(chosen) - len(todo)}
     for number, (isin, symbol, token) in enumerate(todo, 1):
         try:
-            answers = []
+            answers, first = [], first_day(conn, isin, backfill_from)
             for from_date, to_date, reason in plan_requests(conn, isin, last_day, backfill_from):
                 answer, retrieved = client.fetch(kite_history_url(token, from_date, to_date))
                 report["requests"] += 1
@@ -810,18 +811,17 @@ def fetch_kite(conn, client, backfill_from, symbols=None, max_companies=None, on
                 if reason == "daily" and readjusted(conn, isin, candles):
                     report["readjusted"].append(symbol)
                     answers = []
-                    for f, t, r in chunks(backfill_from, last_day, "readjusted"):
+                    for f, t, r in chunks(first, last_day, "readjusted"):
                         full, at = client.fetch(kite_history_url(token, f, t))
                         report["requests"] += 1
                         read_candles(full, f, t)
                         answers.append((f, t, full, at, r))
                     break
                 answers.append((from_date, to_date, answer, retrieved, reason))
-            for from_date, to_date, answer, retrieved, reason in answers:   # stored only once every answer is checked
-                _, n, aside = load_fetch(conn, run_id, isin, symbol, token, from_date, to_date, answer, retrieved,
-                                         reason)
+            for _, n, aside, overlap in load_fetches(conn, run_id, isin, symbol, token, answers):   # all checked first
                 report["candles"] += n
                 report["set_aside"] += aside
+                report["overlap"] += overlap
             report["companies"] += 1
         except KiteResponseError as e:
             report["refused"].append(f"{symbol}: {e}")

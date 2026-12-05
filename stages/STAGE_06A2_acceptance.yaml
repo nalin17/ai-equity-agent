@@ -1,0 +1,25 @@
+stage: "6a-2 - Kite history from the NSE listing date, one whole history per series, daily overlap stored only when new"
+status: ACCEPTED_VENDOR_PRICE_HISTORY_INTEGRITY_BASELINE
+architecture: [40B step 6a, 4C, 5B, ADR-014 (amendment of 22-Nov-2026)]
+proven:
+  - "kt-listing-1: a company's Kite history is asked from its NSE listing date in the registry (NSE's EQUITY_L 'DATE OF LISTING') at the earliest - for a backfill, a daily catch-up and a re-adjusted history alike; a company without a listing date is never asked and gets nothing (tested)"
+  - "kt-listing-1: days stored before the listing date are never given - not by the series, the hub or the liquidity band; under historical replay only days from the listing on are counted as withheld (tested)"
+  - "A broken candle dated before the listing no longer refuses the company, because it is never asked for (tested; found live 22-Nov-2026: MAZDOCK, listed 12-Oct-2020, refused whole for a broken candle dated 4-Dec-2017)"
+  - "kt-basis-1: a series is read from one whole history - the 'backfill' or 'readjusted' fetches of the newest such run known at the decision, and the daily fetches after them; a day that only an older history has is never mixed in, so a series is never stitched from two adjustments; daily fetches without a whole history give nothing (tested)"
+  - "A daily answer stores only the days not already in the newest whole history; its overlapping days must equal what is stored (else it is refused and the whole history is fetched again) and their number is kept in kt_fetches.overlap_days (schema 24) (tested)"
+  - "The answers of one company are stored in one transaction - all or none (tested)"
+  - "A pause longer than Kite's 2,000-day limit is caught up in chunks (tested)"
+  - "purge-kite still removes every Kite row at once and leaves the tables empty, append-only and with the overlap count; schema 24 rolls back to 23 cleanly (tested)"
+  - 17 of 17 deliberate faults in the new code were caught
+  - "Real data (read-only on the owner's database, 22-Nov-2026): under the new rules exactly the 95,984 stored days dated before the listing date, in 201 companies, are no longer given, and no other day is lost or added; DELHIVERY, MEDANTA and ALIVUS now begin at their listing dates (stage.py check --smoke on a copy: HDFC Bank's band unchanged at Rs 2,128 crore/day, the hub wrote nothing, purge removed all 4,734,843 Kite rows of the copy)"
+  - "Real data (the owner's install, 22-Nov-2026 22:40 India time: schema 23 -> 24, 1,081 tests; then the live fetch-kite, run 7, 22:43-22:58): 2,582 companies in 2,583 requests; MAZDOCK stored from its listing date 12-Oct-2020 (1,517 days, two backfill requests); the 2,581 daily answers stored no day twice and checked 20,598 overlapping days equal; no refusal, no re-adjustment, no retry"
+not_claimed:
+  Kite history from 1-Jan-2016 to 30-Nov-2018 for the 466 companies whose candles there are stamped 09:15 etc. (still set aside - to be checked against NSE's own bhavcopies before any rule accepts them): false
+  history before the listing date for companies where it really is their own (a new ISIN, a move from NSE's SME platform, e.g. NESTLEIND before 1-Aug-2023) - withheld until proven: false
+  the 1,335 doubled days in 57 companies: false
+  Zerodha's permission to store (asked 22-Nov-2026): false
+negative_assertions:
+  Kite candles before the NSE listing date given as evidence: false
+  series stitched from two whole histories: false
+  stored Kite rows changed or deleted (only purge-kite removes, all at once): false
+  partial company history stored: false

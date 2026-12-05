@@ -1,6 +1,6 @@
 # HANDOFF (compact) - AI Self-Learning Equity Research Agent
 
-Compact handoff written 2026-11-22 (end of the sixth chat: Stages 12A and 6a). Read THIS file fully, then
+Compact handoff written 2026-11-22 (end of the seventh chat: Stage 6a-2). Read THIS file fully, then
 `data\handover\stage12\PLAN.md` (Stage 12 decisions, measured facts, 12B plan); read other files only when a task
 needs them (section 9 says where). Governing architecture: `docs/Master_Architecture_v2_2_0_FROZEN.md` (v2.2.0,
 frozen - amend only by insertion with an ADR, 46/46A). Older detail is in git history: `git show
@@ -9,18 +9,19 @@ frozen - amend only by insertion with an ADR, 46/46A). Older detail is in git hi
 ## 0. State (22-Nov-2026)
 | Item | State |
 |---|---|
-| Last pushed commit | Stage 6a daily NSE prices from Kite Connect (ADR-014), committed by `stage.py commit stage6a` - see `git log -1`. Before it: `238a96c` Stage 12A. 1,066 tests. |
+| Last pushed commit | Stage 6a-2 (Kite history from the listing date, one whole history per series), committed by `stage.py commit stage6a2` - see `git log -1`. Before it: `483e470` Stage 6a. 1,081 tests. |
 | Stage 6a | ACCEPTED: check PASS (1,066 tests, 43/43 faults, smoke on a database copy), installed 22-Nov, live `fetch-kite`: 2,581 companies, 4,714,239 day candles 1-Jan-2015 to 21-Nov-2026 (record in stages/STAGE_06A_acceptance.yaml). Kite data is stored BEFORE Zerodha's written permission, by the owner's decision (Kite terms 4(b); email sent 22-Nov) - if Zerodha refuses: `manage.py purge-kite --yes-delete-all-kite-data`. |
+| Stage 6a-2 | ACCEPTED 22-Nov: kt-listing-1 (Kite asked from the NSE listing date; 95,984 stored days before it in 201 companies no longer given - DELHIVERY/MEDANTA had 2016 days), kt-basis-1 (a series from one whole history, never stitched), daily overlap stored only when new (kt_fetches.overlap_days, schema 24), a company's answers in one transaction. Check PASS (1,081 tests, 17/17 faults, smoke); live run 7: MAZDOCK stored from 12-Oct-2020, 20,598 overlap days checked and not stored again. |
 | Stage 12A | ACCEPTED 22-Nov (GKG headlines, filing directions, price echo, liquidity band - now rule se-liquidity-2 using Kite days). |
-| Database | `data/equity.sqlite`, schema 23, 21 sources, about 0.5 GB more with Kite. Backups `data/equity_before_*.sqlite` (latest `_6a_20261122-154709`). |
+| Database | `data/equity.sqlite`, schema 24, 21 sources, about 0.5 GB more with Kite. Backups `data/equity_before_*.sqlite` (latest `_6a2`). |
 | First check each chat | `python data\handover\tools\status.py --ci` (one screen: git, tests, stage report, database, freshness incl. GKG, gaps, calendar, Downloads, CI). |
-| Next build | Stage 6a-2 (small): check the 2016-2018 candles stamped 09:15 etc. against NSE's own bhavcopies (owner downloads a few dates by hand) and accept them under a new rule if they match; set aside candles dated before a company's listing (MAZDOCK). Then Stage 12B = FinBERT (se-echo-2 first; ADR-015). Then the owner chooses: BusinessLine/The Hindu + RBI RSS (approved 09-Nov) or 40B step 12. |
+| Next build | Stage 6a-3 (small): are Kite's 2016-2018 candles stamped 09:15 etc. that day's whole candle? The 7 NSE bhavcopies are downloaded (Downloads, cm*bhav.csv.zip, 22-Nov); the owner runs the print-only `data\handover\tools\kite_probe.py` and pastes its summary; if SAME-DAY throughout, a new rule accepts a non-midnight stamp when it is the day's only candle (stamp recorded) and those companies are fetched again whole as a new basis. Then Stage 12B = FinBERT (se-echo-2 first; ADR-015). Then the owner chooses: BusinessLine/The Hindu + RBI RSS (approved 09-Nov) or 40B step 12. |
 
-### 0.1 Verify Stage 6a at the start of the next chat
-`python data\handover\tools\status.py --ci` must show: HEAD = the Stage 6a commit, tree clean, origin/main
-equal, tests 1066 passed, CI success for HEAD. If `git log -1` is still Stage 12A (238a96c), the owner had not
-finished: `python data\handover\stage6a\patch_stage6a_record.py`, then
-`python data\handover\tools\stage.py commit stage6a`. Check memory and data\handover\research\permissions\ for
+### 0.1 Verify Stage 6a-2 at the start of the next chat
+`python data\handover\tools\status.py --ci` must show: HEAD = the Stage 6a-2 commit, tree clean, origin/main
+equal, tests 1081 passed, CI success for HEAD, schema 24. If `git log -1` is still Stage 6a (483e470), the owner
+had not finished: `python data\handover\stage6a2\patch_stage6a2_record.py`, then
+`python data\handover\tools\stage.py commit stage6a2`. Check memory and data\handover\research\permissions\ for
 Zerodha's and TrueData's replies.
 
 ## 1. Owner and working style
@@ -132,9 +133,10 @@ over 260 characters fail (keep test copies under a short %TEMP% folder); test_ou
 | 10E | 2994320 | 9c | NSE FII/DII daily flows by hand download |
 | 11 | 9c3d2d3 | 11 | Knowledge/Event Hub: one evidence object, read-only, gaps always said |
 | 12A | 238a96c | 10 | GKG headlines (raw files not kept), filing directions, price echo, liquidity band, public sentiment in the hub (unscored) |
-| 6a | (section 0.1) | 6a | Kite Connect daily candles for 2,581 NSE companies from 2015 (vendor-adjusted, vintages, purgeable) |
-Tests: 1,066 after Stage 6a. Fault checks: 10 32/32, 10B 21/21, 10C 63/63, 10C-2 58/58, 10D 101/101, 10E 31/31,
-11 24/24, 12A 39/39, 6a 43/43.
+| 6a | 483e470 | 6a | Kite Connect daily candles for 2,581 NSE companies from 2015 (vendor-adjusted, vintages, purgeable) |
+| 6a-2 | (section 0.1) | 6a | Kite from the listing date (kt-listing-1), one whole history per series (kt-basis-1), overlap stored once |
+Tests: 1,081 after Stage 6a-2. Fault checks: 10 32/32, 10B 21/21, 10C 63/63, 10C-2 58/58, 10D 101/101, 10E 31/31,
+11 24/24, 12A 39/39, 6a 43/43, 6a-2 17/17.
 
 ## 7. Code map (src/)
 - core: config, database (migrate/rollback/run_in_transaction), dates (strict_iso_date), sessions (time zones),
@@ -148,7 +150,8 @@ Tests: 1,066 after Stage 6a. Fault checks: 10 32/32, 10B 21/21, 10C 63/63, 10C-2
   extract, stories, stored_slots; tables gk_*), sebi_releases (releases), macro_context (FRED observations/latest),
   india_macro (MoSPI), macro_events (macro_events, scheduled_releases), event_routes (attribute, events_for),
   nse_flows (flows, missing_days), kite_prices (read_instruments, map_instruments incl. -BE/-BZ, read_candles with
-  set-aside, plan_requests, readjusted, load_fetch, series, purge; tables kt_*), news_fetch (the ONLY network code;
+  set-aside, listing_date/first_day kt-listing-1, plan_requests, basis kt-basis-1, readjusted, load_fetches (one
+  transaction, daily = new days only), series, purge; tables kt_*), news_fetch (the ONLY network code;
   GkgClient, gkg_slots, fetch_gkg; KiteClient, kite_credentials, kite_request_token, fetch_kite).
 - knowledge: evidence (Domain, Attribution, GapNature, Evidence, EvidenceGap, Bundle), hub (gather, clamp_window;
   adapters per domain incl. _gkg, _sentiment and _vendor_prices; hub-3; NOT_BUILT = derivatives, alternative data),
@@ -164,13 +167,21 @@ Tests: 1,066 after Stage 6a. Fault checks: 10 32/32, 10B 21/21, 10C 63/63, 10C-2
   market_calendars.yaml, declared_events.yaml and event_routes.yaml (owner-owned, empty).
 
 ## 8. Next steps and open items
-- Stage 6a-2 (small, first): (a) Kite's candles from 1-Jan-2016 to 30-Nov-2018 are stamped 09:15 (or 10:00 ...)
+- Stage 6a-3 (small, first): Kite's candles from 1-Jan-2016 to 30-Nov-2018 are stamped 09:15 (or 10:00 ...)
   instead of 00:00 for 466 companies - one per company and day, the whole period for NMDC, Coal India, Petronet,
-  ONGC - and are set aside (4,493 in kt_problems). Owner downloads NSE's own bhavcopies for 3-4 dates of 2016-2018
-  by hand; a probe that only prints (stores nothing) fetches the same days from Kite; if they match (allowing for
-  Kite's corporate-action adjustment), accept such candles under a new rule version and re-fetch that period.
-  (b) Set aside candles dated before a company's NSE listing (MAZDOCK, listed 12-Oct-2020, has a broken
-  4-Dec-2017 candle). (c) 1,335 doubled days in 57 companies stay set aside. Also: status.py should show Kite.
+  ONGC (their few odd minutes - 09:56 on 11-Jan-2017, 10:24/10:26 on 10-Jul-2017, 09:51 on 23-Jul-2018 - look like
+  first-trade times) - and are set aside (4,493 in kt_problems); 2015-12-31 is doubled in 42 companies (the switch
+  day). NSE bhavcopies of 31-Dec-2015, 15-Jun-2016, 11-Jan-2017, 14-Jun-2017, 23-Jul-2018, 30-Nov-2018 and
+  3-Dec-2018 are in Downloads (old format; intake does not move them). `kite_probe.py [folder]` (git-ignored,
+  print-only, read-only database, one Kite request per company with a candle set aside on those dates + the four)
+  compares open/high/low/close RATIOS (one factor = same day; Kite is adjusted) and volume x factor. If SAME-DAY
+  throughout: new rule (kept stamp in a new table, e.g. kt_stamps) + re-fetch those companies whole as a new basis
+  (kt-basis-1 makes that safe). Doubled days stay set aside unless the probe shows a pattern.
+- Stage 6a-2 consequences to know: history before a later EQUITY_L listing date is withheld even where it is the
+  company's own (NESTLEIND's EQUITY_L date is 1-Aug-2023; SME migrations such as QMSMEDI); 131 of the 201 companies
+  have their last pre-listing candle within 7 days of the listing (likely genuine), 70 do not (likely another
+  instrument). A later rule could accept them with proof (NSE corporate actions, ISIN bridges). status.py could
+  also show Kite overlap days per run.
 - Zerodha's answer to the storage request (sent 22-Nov) and TrueData's answers (email drafted in
   data\handover\research\truedata_email.txt) - save replies in data\handover\research\permissions\. If Zerodha
   refuses: purge-kite, and record it.
@@ -188,8 +199,8 @@ Tests: 1,066 after Stage 6a. Fault checks: 10 32/32, 10B 21/21, 10C 63/63, 10C-2
   and NSDL email (`data\handover\nsdl_request\email_to_nsdl.txt`); save any publisher replies (Moneycontrol, Mint,
   Business Standard, ET - asked 09-Nov) in data\handover\research\permissions\; December: NSE 2027 holiday list.
 - Decisions pending: 30-company coverage cohort (3A.2 rule 5, preregistered) - also decides which companies get
-  news names. Price history now: Kite's vendor-adjusted daily candles for 2,581 companies from 2015 (gaps
-  2016-2018 for 466, see 6a-2); NOT survivorship-free (no delisted companies) and NOT as traded - raw prices
+  news names. Price history now: Kite's vendor-adjusted daily candles for 2,582 companies from 2015 or their
+  listing (gaps 2016-2018 for 466, see 6a-3); NOT survivorship-free (no delisted companies) and NOT as traded - raw prices
   remain NSE's hand-downloaded bhavcopies (6 days). For honest back-tests: NSE research data (request drafted in
   data\handover\nse_request\) or NSE's licence (about Rs 1 lakh a year), or TrueData if it covers delisted stocks.
 - Remaining 40B order after 12: 12 Feature Factory, 13 Target Engine, 14 Research Agent v0.1 (evidence selection

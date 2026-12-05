@@ -425,7 +425,7 @@ def test_daily_runs_add_new_days_and_a_readjusted_history_is_fetched_again_whole
     second = client(FakeKite(closes), now=later)
     second.login(REQUEST)
     report = news_fetch.fetch_kite(env, second, "2018-01-01", symbols=["RELIANCE"])
-    assert report["readjusted"] == [] and report["candles"] == 6
+    assert report["readjusted"] == [] and (report["candles"], report["overlap"]) == (1, 5)   # Stage 6a-2: new days only
     closes["738561"] = {d: c / 2 for d, c in closes["738561"].items()}   # Zerodha re-adjusts after a 1:2 split
     third = client(FakeKite(closes), now=later + timedelta(hours=1))
     third.login(REQUEST)
